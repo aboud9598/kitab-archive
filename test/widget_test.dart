@@ -4,15 +4,39 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kitab_archive/main.dart';
 import 'package:kitab_archive/models/app_settings.dart';
 import 'package:kitab_archive/models/archive_entry.dart';
+import 'package:kitab_archive/services/app_lock_service.dart';
 import 'package:kitab_archive/services/archive_storage_service.dart';
 import 'package:kitab_archive/services/settings_service.dart';
 
 class _FakeSettingsService extends SettingsService {
+  _FakeSettingsService({this.locked = false});
+
+  final bool locked;
+
   @override
-  Future<AppSettings> load() async => const AppSettings(geminiApiKey: 'test');
+  Future<AppSettings> load() async => AppSettings(
+        geminiApiKey: 'test',
+        appLockEnabled: locked,
+        preventScreenshots: false,
+      );
 
   @override
   Future<void> save(AppSettings settings) async {}
+}
+
+class _FakeAppLockService extends AppLockService {
+  _FakeAppLockService({this.pinSet = false});
+
+  final bool pinSet;
+
+  @override
+  Future<bool> hasPin() async => pinSet;
+
+  @override
+  Future<bool> canUseBiometrics() async => false;
+
+  @override
+  Future<void> setScreenPrivacy(bool enabled) async {}
 }
 
 class _InMemoryStorageService extends ArchiveStorageService {
@@ -52,6 +76,7 @@ void main() {
         KitabArchiveApp(
           storageService: _InMemoryStorageService(Directory.systemTemp),
           settingsService: _FakeSettingsService(),
+          appLockService: _FakeAppLockService(),
         ),
       );
       await tester.pumpAndSettle();
@@ -61,6 +86,23 @@ void main() {
       expect(find.text('كتب واردة'), findsOneWidget);
       expect(find.text('كتب صادرة'), findsOneWidget);
       expect(find.text('عام'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'KitabArchiveApp shows private PIN lock screen when appLockEnabled and PIN is set',
+    (tester) async {
+      await tester.pumpWidget(
+        KitabArchiveApp(
+          storageService: _InMemoryStorageService(Directory.systemTemp),
+          settingsService: _FakeSettingsService(locked: true),
+          appLockService: _FakeAppLockService(pinSet: true),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('أرشيف الكتب الخاص'), findsOneWidget);
+      expect(find.text('أدخل رمز الدخول لفتح التطبيق'), findsOneWidget);
     },
   );
 }

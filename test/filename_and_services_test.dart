@@ -5,9 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:kitab_archive/models/app_settings.dart';
 import 'package:kitab_archive/models/document_metadata.dart';
+import 'package:kitab_archive/services/app_lock_service.dart';
 import 'package:kitab_archive/services/archive_storage_service.dart';
 import 'package:kitab_archive/services/filename_formatter.dart';
 import 'package:kitab_archive/services/gemini_ocr_service.dart';
+import 'package:kitab_archive/services/image_enhancement_service.dart';
 import 'package:kitab_archive/services/pdf_service.dart';
 import 'package:path/path.dart' as p;
 
@@ -170,7 +172,8 @@ void main() {
           imagePaths: [imgFile.path],
           metadata: meta,
           outputFile: outputFile,
-          colorMode: ScanColorMode.grayscale,
+          colorMode: ScanColorMode.enhancedColor,
+          pageQuarterTurns: const [1],
         );
 
         final bytes = await saved.readAsBytes();
@@ -179,7 +182,7 @@ void main() {
         // Search with Arabic-Indic digits matches Western-digit filename
         final found = await storage.searchPdfs('٧٧');
         expect(found.length, 1);
-        expect(found.first.fileName, '77-2026 - 2026-12-26 - تعميم إداري.pdf');
+        expect(found.first.fileName, 'تعميم إداري - 77-2026 - 2026-12-26.pdf');
 
         // Rename
         final renamed = await storage.renamePdf(found.first, 'كتاب معدل');
@@ -197,6 +200,56 @@ void main() {
       } finally {
         await tmp.delete(recursive: true);
       }
+    });
+  });
+
+  group('ImageEnhancementService', () {
+    test('processes enhancedColor, grayscale, blackAndWhite, and rotates 90 degrees',
+        () async {
+      final tmp = await Directory.systemTemp.createTemp('kitab_enhance_');
+      try {
+        final image = img.Image(width: 120, height: 200);
+        img.fill(image, color: img.ColorRgb8(230, 225, 215));
+        img.fillRect(
+          image,
+          x1: 15,
+          y1: 25,
+          x2: 105,
+          y2: 45,
+          color: img.ColorRgb8(30, 30, 35),
+        );
+        final file = File(p.join(tmp.path, 'page.jpg'));
+        await file.writeAsBytes(Uint8List.fromList(img.encodeJpg(image)));
+
+        const enhancer = ImageEnhancementService();
+        for (final mode in ScanColorMode.values) {
+          final processed = await enhancer.processForPdf(
+            imagePath: file.path,
+            colorMode: mode,
+            quarterTurns: 1,
+          );
+          expect(processed.bytes, isNotEmpty);
+          expect(processed.isLandscape, isTrue);
+          expect(processed.width, 200);
+          expect(processed.height, 120);
+        }
+      } finally {
+        await tmp.delete(recursive: true);
+      }
+    });
+  });
+
+  group('AppLockService.hashPin', () {
+    test('produces deterministic salted SHA-256 digests', () {
+      final h1 = AppLockService.hashPin('1234', 'saltA');
+      final h2 = AppLockService.hashPin('1234', 'saltA');
+      final h3 = AppLockService.hashPin('1234', 'saltB');
+      final h4 = AppLockService.hashPin('5678', 'saltA');
+
+      expect(h1, equals(h2));
+      expect(h1, isNot(equals(h3)));
+      expect(h1, isNot(equals(h4)));
+      expect(h1.length, 64);
     });
   });
 }

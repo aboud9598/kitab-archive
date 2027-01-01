@@ -17,6 +17,9 @@ class SettingsService {
   static const String _keyDefaultFolder = 'default_folder';
   static const String _keyColorMode = 'scan_color_mode';
   static const String _keyMaxPages = 'max_pages_per_scan';
+  static const String _keyAppLockEnabled = 'app_lock_enabled';
+  static const String _keyUseBiometrics = 'use_biometrics';
+  static const String _keyPreventScreenshots = 'prevent_screenshots';
 
   final FlutterSecureStorage _secureStorage;
 
@@ -26,27 +29,29 @@ class SettingsService {
     try {
       apiKey = (await _secureStorage.read(key: _keyApiKey)) ?? '';
     } catch (_) {
-      // Fallback gracefully if secure storage is temporarily unavailable.
       apiKey = '';
     }
 
     final savedModel = prefs.getString(_keyModel)?.trim();
     return AppSettings(
       geminiApiKey: apiKey.trim(),
-      geminiModel:
-          (savedModel != null && savedModel.isNotEmpty)
-              ? savedModel
-              : AppSettings.defaultModel,
+      geminiModel: (savedModel != null && savedModel.isNotEmpty)
+          ? savedModel
+          : AppSettings.defaultModel,
       filenameTemplate:
           FilenameTemplate.fromStorageKey(prefs.getString(_keyTemplate)),
       normalizeArabicDigits: prefs.getBool(_keyNormalizeDigits) ?? true,
       useYearMonthSubfolders: prefs.getBool(_keyUseYearMonth) ?? true,
-      defaultFolder: prefs.getString(_keyDefaultFolder)?.trim().isNotEmpty == true
-          ? prefs.getString(_keyDefaultFolder)!.trim()
-          : 'كتب واردة',
+      defaultFolder:
+          prefs.getString(_keyDefaultFolder)?.trim().isNotEmpty == true
+              ? prefs.getString(_keyDefaultFolder)!.trim()
+              : 'كتب واردة',
       scanColorMode:
           ScanColorMode.fromStorageKey(prefs.getString(_keyColorMode)),
       maxPagesPerScan: (prefs.getInt(_keyMaxPages) ?? 20).clamp(1, 100),
+      appLockEnabled: prefs.getBool(_keyAppLockEnabled) ?? false,
+      useBiometrics: prefs.getBool(_keyUseBiometrics) ?? true,
+      preventScreenshots: prefs.getBool(_keyPreventScreenshots) ?? true,
     );
   }
 
@@ -68,5 +73,8 @@ class SettingsService {
     await prefs.setString(_keyDefaultFolder, settings.defaultFolder);
     await prefs.setString(_keyColorMode, settings.scanColorMode.storageKey);
     await prefs.setInt(_keyMaxPages, settings.maxPagesPerScan.clamp(1, 100));
+    await prefs.setBool(_keyAppLockEnabled, settings.appLockEnabled);
+    await prefs.setBool(_keyUseBiometrics, settings.useBiometrics);
+    await prefs.setBool(_keyPreventScreenshots, settings.preventScreenshots);
   }
 }

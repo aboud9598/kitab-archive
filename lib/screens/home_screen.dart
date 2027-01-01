@@ -6,15 +6,19 @@ import 'package:share_plus/share_plus.dart';
 
 import '../models/app_settings.dart';
 import '../models/archive_entry.dart';
+import '../services/app_lock_service.dart';
 import '../services/archive_storage_service.dart';
 import '../services/gemini_ocr_service.dart';
 import '../services/pdf_service.dart';
+import '../services/scanner_helper.dart';
 import '../services/settings_service.dart';
+import 'page_preview_screen.dart';
 import 'pdf_viewer_screen.dart';
 import 'scan_review_screen.dart';
 import 'settings_screen.dart';
 
-/// Main Arabic folder-based archive browser with search and document scanner FAB.
+/// Main Arabic folder-based archive browser with search, privacy lock status,
+/// and smart document scanner launching directly into preview mode.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
     super.key,
@@ -22,12 +26,16 @@ class HomeScreen extends StatefulWidget {
     required this.settingsService,
     required this.ocrService,
     required this.pdfService,
+    required this.appLockService,
+    this.onSettingsChanged,
   });
 
   final ArchiveStorageService storageService;
   final SettingsService settingsService;
   final GeminiOcrService ocrService;
   final PdfService pdfService;
+  final AppLockService appLockService;
+  final void Function(AppSettings settings, bool hasPin)? onSettingsChanged;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -125,11 +133,15 @@ class _HomeScreenState extends State<HomeScreen> {
           settingsService: widget.settingsService,
           storageService: widget.storageService,
           ocrService: widget.ocrService,
+          appLockService: widget.appLockService,
         ),
       ),
     );
     if (updated != null && mounted) {
+      final hasPin = await widget.appLockService.hasPin();
+      if (!mounted) return;
       setState(() => _settings = updated);
+      widget.onSettingsChanged?.call(updated, hasPin);
     }
     await _refreshDirectory();
   }
@@ -153,11 +165,25 @@ class _HomeScreenState extends State<HomeScreen> {
                       color: Color(0xFF0F4C5C),
                     ),
                     SizedBox(width: 8),
-                    Text(
-                      'إضافة كتاب جديد',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'مسح كتاب جديد',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            'التقاط تلقائي وتشذيب الحواف وتحسين الجودة ثم معاينة',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: Color(0xFF64748B),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -170,10 +196,12 @@ class _HomeScreenState extends State<HomeScreen> {
                       color: Color(0xFF0F4C5C)),
                 ),
                 title: const Text(
-                  'تصوير ومسح ذكي بالكاميرا',
+                  'التقاط تلقائي وسكنر ذكي بالكاميرا',
                   style: TextStyle(fontWeight: FontWeight.w600),
                 ),
-                subtitle: const Text('قص الحواف تلقائياً ومسح عدة صفحات'),
+                subtitle: const Text(
+                  'قص الحواف تلقائياً، تحسين الصورة، وإضافة الأوليات',
+                ),
                 onTap: () => Navigator.pop(context, 'camera'),
               ),
               ListTile(
@@ -182,7 +210,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: Icon(Icons.crop_outlined, color: Color(0xFF047857)),
                 ),
                 title: const Text(
-                  'استيراد من المعرض مع قص',
+                  'استيراد من المعرض مع قص وتحسين',
                   style: TextStyle(fontWeight: FontWeight.w600),
                 ),
                 subtitle: const Text('اختيار صور وتعديل حواف الكتاب قبل الحفظ'),
@@ -198,7 +226,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   'اختيار صور سريعة من المعرض',
                   style: TextStyle(fontWeight: FontWeight.w600),
                 ),
-                subtitle: const Text('تحويل مباشر بدون شاشة القص'),
+                subtitle: const Text('فتح مباشرة في وضعية المعاينة والفلتر'),
                 onTap: () => Navigator.pop(context, 'gallery'),
               ),
             ],
@@ -214,32 +242,48 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _startScan(String source) async {
     try {
       List<String> images = [];
+      AppLockService.suppressNextResumeLock = true;
       if (source == 'camera') {
-        final result = await CunningDocumentScanner.scanDocuments(
-          noOfPages: _settings.maxPagesPerScan,
-          scannerSource: ScannerSource.cameraAndGallery,
+        images = await ScannerHelper.scanPages(
+          maxPages: _settings.maxPagesPerScan,
+          source: ScannerSource.cameraAndGallery,
         );
-        if (result == null || result.images.isEmpty) return;
-        images = result.images;
       } else if (source == 'scanner_gallery') {
-        final result = await CunningDocumentScanner.scanDocuments(
-          noOfPages: _settings.maxPagesPerScan,
-          scannerSource: ScannerSource.gallery,
+        images = await ScannerHelper.scanPages(
+          maxPages: _settings.maxPagesPerScan,
+          source: ScannerSource.gallery,
         );
-        if (result == null || result.images.isEmpty) return;
-        images = result.images;
       } else if (source == 'gallery') {
-        final files = await _imagePicker.pickMultiImage(imageQuality: 92);
-        if (files.isEmpty) return;
+        final files = await _imagePicker.pickMultiImage(imageQuality: 95);
         images = files.map((f) => f.path).toList();
       }
 
       if (!mounted || images.isEmpty) return;
+
+      // Open full preview mode right after cropping so the user inspects the
+      // enhanced/filtered image, rotates if needed, and adds 2nd/3rd pages (الأوليات).
+      final previewResult = await Navigator.push<PagePreviewResult>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => PagePreviewScreen(
+            initialPagePaths: images,
+            initialColorMode: _settings.scanColorMode,
+            maxPages: _settings.maxPagesPerScan,
+            confirmButtonLabel: 'متابعة لبيانات الكتاب والحفظ',
+          ),
+        ),
+      );
+      if (!mounted || previewResult == null || previewResult.pagePaths.isEmpty) {
+        return;
+      }
+
       final saved = await Navigator.push<bool>(
         context,
         MaterialPageRoute(
           builder: (_) => ScanReviewScreen(
-            initialImagePaths: images,
+            initialImagePaths: previewResult.pagePaths,
+            initialQuarterTurns: previewResult.pageQuarterTurns,
+            initialColorMode: previewResult.colorMode,
             initialFolder: _currentPath.isNotEmpty
                 ? _currentPath.split('/').first
                 : _settings.defaultFolder,
@@ -248,6 +292,7 @@ class _HomeScreenState extends State<HomeScreen> {
             storageService: widget.storageService,
             ocrService: widget.ocrService,
             pdfService: widget.pdfService,
+            appLockService: widget.appLockService,
           ),
         ),
       );
@@ -356,6 +401,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _sharePdf(ArchivedPdf pdf) async {
+    AppLockService.suppressNextResumeLock = true;
     await SharePlus.instance.share(
       ShareParams(
         files: [XFile(pdf.file.path, mimeType: 'application/pdf')],
@@ -465,7 +511,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final breadcrumbs = _currentPath.isEmpty ? <String>[] : _currentPath.split('/');
+    final breadcrumbs =
+        _currentPath.isEmpty ? <String>[] : _currentPath.split('/');
 
     return PopScope(
       canPop: _currentPath.isEmpty && _searchQuery.isEmpty,
@@ -492,9 +539,7 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               Flexible(
                 child: Text(
-                  _currentPath.isEmpty
-                      ? 'أرشيف الكتب'
-                      : breadcrumbs.last,
+                  _currentPath.isEmpty ? 'أرشيف الكتب' : breadcrumbs.last,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
@@ -523,6 +568,20 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
           actions: [
+            IconButton(
+              tooltip: _settings.appLockEnabled
+                  ? 'التطبيق محمي برمز PIN'
+                  : 'تفعيل قفل الخصوصية',
+              onPressed: _openSettings,
+              icon: Icon(
+                _settings.appLockEnabled
+                    ? Icons.lock_rounded
+                    : Icons.lock_open_outlined,
+                color: _settings.appLockEnabled
+                    ? const Color(0xFF0F766E)
+                    : null,
+              ),
+            ),
             IconButton(
               tooltip: 'مجلد جديد',
               onPressed: _createFolderDialog,
@@ -571,9 +630,17 @@ class _HomeScreenState extends State<HomeScreen> {
                         const SizedBox(height: 10),
                         _buildBreadcrumbBar(breadcrumbs),
                       ],
-                      if (!_settings.hasApiKey && _currentPath.isEmpty && _searchQuery.isEmpty) ...[
+                      if (!_settings.hasApiKey &&
+                          _currentPath.isEmpty &&
+                          _searchQuery.isEmpty) ...[
                         const SizedBox(height: 12),
                         _buildApiKeyBanner(),
+                      ],
+                      if (!_settings.appLockEnabled &&
+                          _currentPath.isEmpty &&
+                          _searchQuery.isEmpty) ...[
+                        const SizedBox(height: 10),
+                        _buildPrivacyHintBanner(),
                       ],
                     ],
                   ),
@@ -679,7 +746,8 @@ class _HomeScreenState extends State<HomeScreen> {
           for (var i = 0; i < segments.length; i++) ...[
             const Padding(
               padding: EdgeInsets.symmetric(horizontal: 2),
-              child: Icon(Icons.chevron_left, size: 18, color: Color(0xFF94A3B8)),
+              child:
+                  Icon(Icons.chevron_left, size: 18, color: Color(0xFF94A3B8)),
             ),
             ActionChip(
               visualDensity: VisualDensity.compact,
@@ -729,6 +797,40 @@ class _HomeScreenState extends State<HomeScreen> {
             TextButton(
               onPressed: _openSettings,
               child: const Text('إعداد'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPrivacyHintBanner() {
+    return Card(
+      color: const Color(0xFFF0FDFA),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: Color(0xFF99F6E4)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            const Icon(Icons.shield_outlined,
+                color: Color(0xFF0F766E), size: 22),
+            const SizedBox(width: 10),
+            const Expanded(
+              child: Text(
+                'اجعل البرنامج خاصاً: فعّل قفل PIN والبصمة من الإعدادات.',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFF115E59),
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: _openSettings,
+              child: const Text('تفعيل'),
             ),
           ],
         ),

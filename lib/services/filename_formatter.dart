@@ -132,7 +132,7 @@ class FilenameFormatter {
   /// Formats the final `.pdf` filename from [metadata].
   static String buildPdfFileName(
     DocumentMetadata metadata, {
-    FilenameTemplate template = FilenameTemplate.numberDateSubject,
+    FilenameTemplate template = FilenameTemplate.subjectNumberDate,
     bool normalizeArabicDigits = true,
     DateTime? fallbackTimestamp,
   }) {

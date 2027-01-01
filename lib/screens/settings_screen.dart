@@ -2,12 +2,14 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/app_settings.dart';
 import '../models/document_metadata.dart';
+import '../services/app_lock_service.dart';
 import '../services/archive_storage_service.dart';
 import '../services/filename_formatter.dart';
 import '../services/gemini_ocr_service.dart';
 import '../services/settings_service.dart';
+import 'lock_screen.dart';
 
-/// Settings screen for Gemini API key, filename pattern, folders, and scan filters.
+/// Settings screen for Gemini API key, filename pattern, folders, scan filters, and privacy lock.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
@@ -15,12 +17,14 @@ class SettingsScreen extends StatefulWidget {
     required this.settingsService,
     required this.storageService,
     required this.ocrService,
+    required this.appLockService,
   });
 
   final AppSettings initialSettings;
   final SettingsService settingsService;
   final ArchiveStorageService storageService;
   final GeminiOcrService ocrService;
+  final AppLockService appLockService;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -36,6 +40,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late String _defaultFolder;
   late ScanColorMode _scanColorMode;
   late int _maxPages;
+  late bool _appLockEnabled;
+  late bool _useBiometrics;
+  late bool _preventScreenshots;
+
+  bool _hasPin = false;
+  bool _biometricsSupported = false;
 
   List<String> _availableFolders = ArchiveStorageService.defaultTopFolders;
   bool _obscureApiKey = true;
@@ -62,7 +72,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _defaultFolder = s.defaultFolder;
     _scanColorMode = s.scanColorMode;
     _maxPages = s.maxPagesPerScan;
-    _loadFolders();
+    _appLockEnabled = s.appLockEnabled;
+    _useBiometrics = s.useBiometrics;
+    _preventScreenshots = s.preventScreenshots;
+    _loadExtras();
   }
 
   @override
@@ -72,11 +85,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.dispose();
   }
 
-  Future<void> _loadFolders() async {
+  Future<void> _loadExtras() async {
     final topFolders = await widget.storageService.listFolders();
+    final hasPin = await widget.appLockService.hasPin();
+    final bioOk = await widget.appLockService.canUseBiometrics();
     final names = topFolders.map((f) => f.relativePath).toList();
     if (!mounted) return;
     setState(() {
+      _hasPin = hasPin;
+      _biometricsSupported = bioOk;
+      if (!hasPin) {
+        _appLockEnabled = false;
+      }
       if (names.isNotEmpty) {
         _availableFolders = names;
         if (!_availableFolders.contains(_defaultFolder)) {
@@ -84,6 +104,73 @@ class _SettingsScreenState extends State<SettingsScreen> {
         }
       }
     });
+  }
+
+  Future<void> _toggleAppLock(bool enable) async {
+    if (enable) {
+      final created = await Navigator.push<bool>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => LockScreen(
+            appLockService: widget.appLockService,
+            mode: LockScreenMode.setup,
+          ),
+        ),
+      );
+      if (created == true && mounted) {
+        setState(() {
+          _hasPin = true;
+          _appLockEnabled = true;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تم تفعيل قفل التطبيق الخاص بنجاح.')),
+        );
+      }
+    } else {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('إيقاف قفل التطبيق'),
+          content: const Text('هل تريد تعطيل رمز الدخول وحذف رمز PIN الحالي؟'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('تعطيل'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed == true) {
+        await widget.appLockService.clearPin();
+        if (!mounted) return;
+        setState(() {
+          _hasPin = false;
+          _appLockEnabled = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _changePin() async {
+    final created = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => LockScreen(
+          appLockService: widget.appLockService,
+          mode: LockScreenMode.setup,
+        ),
+      ),
+    );
+    if (created == true && mounted) {
+      setState(() => _hasPin = true);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تم تحديث رمز PIN بنجاح.')),
+      );
+    }
   }
 
   Future<void> _testConnection() async {
@@ -134,9 +221,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       defaultFolder: _defaultFolder,
       scanColorMode: _scanColorMode,
       maxPagesPerScan: _maxPages,
+      appLockEnabled: _appLockEnabled && _hasPin,
+      useBiometrics: _useBiometrics,
+      preventScreenshots: _preventScreenshots,
     );
 
     await widget.settingsService.save(updated);
+    await widget.appLockService.setScreenPrivacy(updated.preventScreenshots);
     if (!mounted) return;
     setState(() => _isSaving = false);
     Navigator.pop(context, updated);
@@ -157,7 +248,76 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
         children: [
-          _SectionHeader(
+          const _SectionHeader(
+            icon: Icons.lock_outline_rounded,
+            title: 'الخصوصية وقفل التطبيق',
+          ),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: _appLockEnabled,
+                    onChanged: _toggleAppLock,
+                    title: const Text(
+                      'تفعيل قفل التطبيق (تطبيق خاص)',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(
+                      _appLockEnabled
+                          ? 'التطبيق محمي برمز PIN عند الفتح والعودة من الخلفية.'
+                          : 'اضغط لتعيين رمز PIN وحماية كتبك الرسمية.',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                  if (_appLockEnabled && _hasPin) ...[
+                    const Divider(height: 16),
+                    if (_biometricsSupported)
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: _useBiometrics,
+                        onChanged: (val) =>
+                            setState(() => _useBiometrics = val),
+                        title: const Text(
+                          'الفتح بالبصمة أو الوجه',
+                          style: TextStyle(fontSize: 14),
+                        ),
+                      ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed: _changePin,
+                        icon: const Icon(Icons.password_rounded, size: 18),
+                        label: const Text('تغيير رمز PIN'),
+                      ),
+                    ),
+                  ],
+                  const Divider(height: 16),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: _preventScreenshots,
+                    onChanged: (val) {
+                      setState(() => _preventScreenshots = val);
+                      widget.appLockService.setScreenPrivacy(val);
+                    },
+                    title: const Text(
+                      'حماية الشاشة وإخفاء التطبيق بالخلفية',
+                      style: TextStyle(fontSize: 14),
+                    ),
+                    subtitle: const Text(
+                      'يمنع لقطات الشاشة ويخفي محتوى الكتب في قائمة التطبيقات المفتوحة (Android).',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+          const _SectionHeader(
             icon: Icons.auto_awesome_outlined,
             title: 'الذكاء الاصطناعي (Gemini API)',
           ),
@@ -280,7 +440,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           const SizedBox(height: 20),
-          _SectionHeader(
+          const _SectionHeader(
             icon: Icons.drive_file_rename_outline,
             title: 'تسمية ملفات PDF',
           ),
@@ -358,7 +518,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           const SizedBox(height: 20),
-          _SectionHeader(
+          const _SectionHeader(
             icon: Icons.folder_outlined,
             title: 'المجلدات وجودة المسح',
           ),
@@ -408,13 +568,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   DropdownButtonFormField<ScanColorMode>(
                     initialValue: _scanColorMode,
                     decoration: const InputDecoration(
-                      labelText: 'وضع ألوان الصفحات الافتراضي',
+                      labelText: 'فلتر تحسين الصور الافتراضي',
                     ),
                     items: ScanColorMode.values
                         .map(
                           (mode) => DropdownMenuItem(
                             value: mode,
-                            child: Text(mode.labelAr),
+                            child: Text('${mode.labelAr} — ${mode.descriptionAr}'),
                           ),
                         )
                         .toList(),

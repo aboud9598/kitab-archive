@@ -17,6 +17,8 @@
 	<string>يحتاج التطبيق إلى صلاحية الكاميرا لتصوير ومسح الكتب الرسمية ضوئياً وحفظها بصيغة PDF.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>يحتاج التطبيق إلى صلاحية الصور لاختيار صور الكتب الرسمية وتحويلها إلى ملفات PDF.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>يستخدم التطبيق بصمة الوجه لفتح الأرشيف الخاص وحماية الكتب الرسمية.</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
